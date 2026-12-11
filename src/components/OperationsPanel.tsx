@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   CalendarClock,
   Check,
   Clock,
@@ -61,18 +62,24 @@ export interface NewWaitlistInput {
   notes?: string;
 }
 
+export type OperationsTab = 'reservations' | 'waitlist';
+
 interface OperationsPanelProps {
   tables: RestaurantTable[];
   reservations: Reservation[];
   waitlist: WaitlistEntry[];
   shiftDate: string;
   shiftTime: string;
+  activeTab: OperationsTab;
+  onChangeTab: (tab: OperationsTab) => void;
   onHighlightTables: (tableIds: string[]) => void;
   onSeatReservation: (reservationId: string) => void;
   onMarkNoShow: (reservationId: string) => void;
   onCancelReservation: (reservationId: string) => void;
   onCreateReservation: (input: NewReservationInput) => { ok: boolean; error?: string };
-  onAddWaitlist: (input: NewWaitlistInput) => void;
+  onAddWaitlist: (input: NewWaitlistInput) => WaitlistEntry;
+  onNotifyWaitlist: (waitlistId: string, tableIds: string[]) => void;
+  onReleaseNotifiedWaitlist: (waitlistId: string) => void;
   onSeatWaitlist: (waitlistId: string, tableIds: string[]) => void;
   onRemoveWaitlist: (waitlistId: string) => void;
 }
@@ -83,16 +90,19 @@ export function OperationsPanel({
   waitlist,
   shiftDate,
   shiftTime,
+  activeTab,
+  onChangeTab,
   onHighlightTables,
   onSeatReservation,
   onMarkNoShow,
   onCancelReservation,
   onCreateReservation,
   onAddWaitlist,
+  onNotifyWaitlist,
+  onReleaseNotifiedWaitlist,
   onSeatWaitlist,
   onRemoveWaitlist,
 }: OperationsPanelProps) {
-  const [activeTab, setActiveTab] = useState<'reservations' | 'waitlist'>('reservations');
   const [searchQuery, setSearchQuery] = useState('');
   const [resFilter, setResFilter] = useState<'upcoming' | 'seated' | 'all'>('upcoming');
 
@@ -116,9 +126,22 @@ export function OperationsPanel({
   const [wlNotes, setWlNotes] = useState('');
   const [wlError, setWlError] = useState('');
 
-  const activeWaitlist = useMemo(
+  const notifiedWaitlist = useMemo(
+    () =>
+      waitlist
+        .filter((w) => w.status === 'notified')
+        .sort((a, b) => (a.notifiedAt ?? a.joinedAt) - (b.notifiedAt ?? b.joinedAt)),
+    [waitlist]
+  );
+
+  const waitingWaitlist = useMemo(
     () => waitlist.filter((w) => w.status === 'waiting'),
     [waitlist]
+  );
+
+  const activeWaitlist = useMemo(
+    () => [...notifiedWaitlist, ...waitingWaitlist],
+    [notifiedWaitlist, waitingWaitlist]
   );
 
   const overdueReservations = useMemo(
@@ -198,7 +221,7 @@ export function OperationsPanel({
   // Live Wait Estimate Preview for the Add Walk-In form
   const walkInPreview = useMemo(() => {
     if (!showAddWalkIn) return null;
-    const ahead = countCompetingWaitlistAhead(activeWaitlist, wlPartySize, wlZone);
+    const ahead = countCompetingWaitlistAhead(waitingWaitlist, wlPartySize, wlZone);
     return estimateWalkInWait(
       tables,
       reservations,
@@ -208,7 +231,7 @@ export function OperationsPanel({
       shiftTime,
       ahead
     );
-  }, [showAddWalkIn, activeWaitlist, tables, reservations, wlPartySize, wlZone, shiftDate, shiftTime]);
+  }, [showAddWalkIn, waitingWaitlist, tables, reservations, wlPartySize, wlZone, shiftDate, shiftTime]);
 
   const toggleTag = (tag: SpecialTag) => {
     setResTags((prev) =>
@@ -295,14 +318,14 @@ export function OperationsPanel({
       aria-label="Reservations and waitlist operations"
       className="flex flex-col rounded-xl border border-[#E7E5E4] bg-[#FFFFFF]"
     >
-      {/* Tab Header */}
-      <div className="flex items-center border-b border-[#E7E5E4] p-2">
+      {/* Tab Header (desktop side-by-side; mobile uses the Host Stand sub-tab bar) */}
+      <div className="hidden items-center border-b border-[#E7E5E4] p-2 lg:flex">
         <div className="grid w-full grid-cols-2 gap-1 rounded-lg bg-[#F5F2EC] p-1" role="tablist">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'reservations'}
-            onClick={() => setActiveTab('reservations')}
+            onClick={() => onChangeTab('reservations')}
             className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] ${
               activeTab === 'reservations'
                 ? 'bg-[#FFFFFF] text-[#1C1917] shadow-xs'
@@ -320,7 +343,7 @@ export function OperationsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === 'waitlist'}
-            onClick={() => setActiveTab('waitlist')}
+            onClick={() => onChangeTab('waitlist')}
             className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] ${
               activeTab === 'waitlist'
                 ? 'bg-[#FFFFFF] text-[#1C1917] shadow-xs'
@@ -994,44 +1017,67 @@ export function OperationsPanel({
                   Waitlist is clear
                 </p>
                 <p className="mt-1 text-xs text-[#78716C]">
-                  Add walk-in guests here to calculate dynamic wait quotes and assign best-fit tables.
+                  Walk-in guests can join from their phone or be added here for live wait quotes &amp; SMS alerts.
                 </p>
               </div>
             ) : (
-              activeWaitlist.map((entry, idx) => {
-                const ahead = countCompetingWaitlistAhead(
-                  activeWaitlist,
-                  entry.partySize,
-                  entry.zonePreference,
-                  idx
-                );
-                const liveEstimate = estimateWalkInWait(
-                  tables,
-                  reservations,
-                  entry.partySize,
-                  entry.zonePreference,
-                  shiftDate,
-                  shiftTime,
-                  ahead
-                );
-                const match = liveEstimate.immediateMatch;
+              activeWaitlist.map((entry) => {
+                const isNotified = entry.status === 'notified';
+                const waitingIdx = waitingWaitlist.findIndex((w) => w.id === entry.id);
+                const ahead =
+                  !isNotified && waitingIdx >= 0
+                    ? countCompetingWaitlistAhead(
+                        waitingWaitlist,
+                        entry.partySize,
+                        entry.zonePreference,
+                        waitingIdx
+                      )
+                    : 0;
+                const liveEstimate = !isNotified
+                  ? estimateWalkInWait(
+                      tables,
+                      reservations,
+                      entry.partySize,
+                      entry.zonePreference,
+                      shiftDate,
+                      shiftTime,
+                      ahead
+                    )
+                  : null;
+                const match = liveEstimate?.immediateMatch ?? null;
+                const heldTableIds = entry.notifiedTableIds ?? [];
+                const heldTableLabels = getTableLabels(heldTableIds);
 
                 return (
                   <article
                     key={entry.id}
                     onMouseEnter={() => {
-                      if (match) onHighlightTables(match.tableIds);
+                      if (isNotified && heldTableIds.length > 0) {
+                        onHighlightTables(heldTableIds);
+                      } else if (match) {
+                        onHighlightTables(match.tableIds);
+                      }
                     }}
                     onMouseLeave={() => onHighlightTables([])}
-                    className="rounded-xl border border-[#E7E5E4] bg-[#FFFFFF] p-3 transition-colors hover:border-[#D6D3D1]"
+                    className={`rounded-xl border p-3 transition-colors ${
+                      isNotified
+                        ? 'border-[#C6DFD1] bg-[#EBF5EF]/50'
+                        : 'border-[#E7E5E4] bg-[#FFFFFF] hover:border-[#D6D3D1]'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#FAF8F5] text-[10px] font-bold text-[#57534E] border border-[#E7E5E4] tabular-nums">
-                            {idx + 1}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              isNotified
+                                ? 'border-[#2F6F4E]/30 bg-[#2F6F4E] text-white'
+                                : 'border-[#D6D3D1] bg-[#FAF8F5] text-[#1C1917]'
+                            }`}
+                          >
+                            {entry.token}
                           </span>
-                          <span className="text-sm font-semibold text-[#1C1917]">
+                          <span className="truncate text-sm font-semibold text-[#1C1917]">
                             {entry.guestName}
                           </span>
                         </div>
@@ -1045,24 +1091,42 @@ export function OperationsPanel({
                         </div>
                       </div>
 
-                      {/* Live Dynamic ETA Pill */}
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                          liveEstimate.minutes === 0
-                            ? 'bg-[#EBF5EF] text-[#2F6F4E]'
-                            : 'bg-[#FEF3C7] text-[#B45309]'
-                        }`}
-                      >
-                        {liveEstimate.minutes === 0
-                          ? 'Ready Now'
-                          : `~${liveEstimate.minutes}m wait`}
-                      </span>
+                      {/* Live Dynamic ETA or Called Hold Pill */}
+                      {isNotified ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E] border border-[#F3D5A5]">
+                          <BellRing className="h-3 w-3" aria-hidden="true" />
+                          Called — 5m hold
+                        </span>
+                      ) : (
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                            liveEstimate?.minutes === 0
+                              ? 'bg-[#EBF5EF] text-[#2F6F4E]'
+                              : 'bg-[#FEF3C7] text-[#B45309]'
+                          }`}
+                        >
+                          {liveEstimate?.minutes === 0
+                            ? 'Ready Now'
+                            : `~${liveEstimate?.minutes ?? entry.quotedWaitMin}m wait`}
+                        </span>
+                      )}
                     </div>
 
-                    <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-[#57534E]">
-                      <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[#78716C]" aria-hidden="true" />
-                      <span>{liveEstimate.reason}</span>
-                    </p>
+                    {isNotified ? (
+                      <p className="mt-2 flex items-start gap-1.5 text-[11px] font-medium leading-snug text-[#2F6F4E]">
+                        <BellRing className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          Holding Table {heldTableLabels || 'assigned'} · SMS alert sent to {entry.phone}
+                        </span>
+                      </p>
+                    ) : (
+                      liveEstimate && (
+                        <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-[#57534E]">
+                          <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[#78716C]" aria-hidden="true" />
+                          <span>{liveEstimate.reason}</span>
+                        </p>
+                      )
+                    )}
 
                     {entry.notes && (
                       <p className="mt-1 text-[11px] italic text-[#78716C]">
@@ -1070,39 +1134,93 @@ export function OperationsPanel({
                       </p>
                     )}
 
-                    <div className="mt-3 flex items-center gap-1.5 border-t border-[#F0ECE4] pt-2.5">
-                      <button
-                        type="button"
-                        disabled={!match}
-                        onClick={() => {
-                          if (!match) return;
-                          onHighlightTables([]);
-                          onSeatWaitlist(entry.id, match.tableIds);
-                        }}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F6F4E] px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#25593E] disabled:cursor-not-allowed disabled:bg-[#E7E5E4] disabled:text-[#78716C]"
-                      >
-                        {match?.isCombined ? (
-                          <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
+                    {isNotified ? (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#C6DFD1]/70 pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onHighlightTables([]);
+                            onSeatWaitlist(entry.id, heldTableIds);
+                          }}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F6F4E] px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#25593E]"
+                        >
                           <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>
-                          {match
-                            ? `Seat Best Fit (${match.labels.join('+')})`
-                            : 'Waiting for Table'}
-                        </span>
-                      </button>
+                          <span>
+                            Seat Now{heldTableLabels ? ` (${heldTableLabels})` : ''}
+                          </span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onRemoveWaitlist(entry.id)}
-                        title="Remove party from waitlist"
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#E7E5E4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#FAF8F5] hover:text-[#1C1917]"
-                      >
-                        <UserMinus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onHighlightTables([]);
+                            onReleaseNotifiedWaitlist(entry.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#FCA5A5] bg-white px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] transition-colors hover:bg-[#FEF2F2]"
+                        >
+                          <UserMinus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>No-Show / Release</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#F0ECE4] pt-2.5">
+                        {match ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onHighlightTables([]);
+                                onNotifyWaitlist(entry.id, match.tableIds);
+                              }}
+                              title={`Notify ${entry.guestName} (${entry.token}) and hold ${match.labels.join('+')} for 5 minutes`}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#B45309] px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#92400E]"
+                            >
+                              <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                Call / Notify ({match.labels.join('+')})
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onHighlightTables([]);
+                                onSeatWaitlist(entry.id, match.tableIds);
+                              }}
+                              title={`Seat immediately at ${match.labels.join('+')}`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#2F6F4E] px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#25593E]"
+                            >
+                              {match.isCombined ? (
+                                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              <span>Seat</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg bg-[#E7E5E4] px-2.5 py-1.5 text-xs font-medium text-[#78716C]"
+                          >
+                            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Waiting for Table</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onRemoveWaitlist(entry.id)}
+                          title="Remove party from waitlist"
+                          aria-label={`Remove ${entry.guestName} from waitlist`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E7E5E4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#FAF8F5] hover:text-[#1C1917]"
+                        >
+                          <UserMinus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className={match ? 'sr-only sm:not-sr-only' : ''}>Remove</span>
+                        </button>
+                      </div>
+                    )}
                   </article>
                 );
               })

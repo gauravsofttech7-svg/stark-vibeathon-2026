@@ -1,53 +1,59 @@
 # TableFlow — Restaurant Table Reservations & Seating Management
 
-> Built for **Stark Vibe-a-thon 2026**
-> **Live Demo:** [https://gauravsofttech7-svg.github.io/stark-vibeathon-2026/](https://gauravsofttech7-svg.github.io/stark-vibeathon-2026/)
-
-TableFlow is a dual-role restaurant floor operations and guest self-booking web application designed to eliminate peak-hour seating chaos, table underutilization, double-bookings, no-show leakage, and inaccurate walk-in wait quotes.
+**Stark Vibe-a-thon 2026 Submission**  
+**Live Demo (GitHub Pages):** https://gauravsofttech7-svg.github.io/stark-vibeathon-2026/
 
 ---
 
-## Key Features
-
-### 1. Host Stand Operations
-- **Interactive Visual Floor Plan**: 14 tables (54 seats) grouped across *Main Dining*, *Garden Patio*, and *Quiet Booths* with real-time status states (*Available*, *Reserved*, *Seated*, *Needs Cleaning*), zone filters, and hover-triggered Best-Fit highlights.
-- **Best-Fit Table Matcher & Adjacent Combining**: Automatically assigns the smallest available table matching party size and zone preference, and seamlessly combines adjacent tables (e.g., `M4 + M5` or `B3 + B4`) for large groups of 6–10 guests.
-- **90-Minute Conflict Guard**: Prevents overlapping bookings and walk-in collisions within a 90-minute dining window across both Host Stand and Guest Booking.
-- **15-Minute No-Show Grace Alerts**: Flags overdue reservations past the grace period with 1-click **Mark No-Show & Release Table**.
-- **4-Stage Table Lifecycle**: Tracks *Just Seated → Mains Served → Check Dropped → Needs Cleaning → Available*, enforcing a busing buffer before re-seating.
-- **Dynamic Walk-In Waitlist**: Computes live wait-time quotes from seated dining stages, cleaning turnaround, and queue position, with 1-click **Seat Best Fit**.
-- **Live Shift KPIs & Clock Simulator**: Tracks Seat Occupancy %, Covers Served, Estimated Walk-In Wait, Active Waitlist, and No-Show Rate, plus a **+15m** service simulator and **Reset Demo** button.
-
-### 2. Guest Self-Booking (Zero-Login, Live Synced)
-- **Capacity-Aware Live Time Slots**: Displays *Open*, *Last table*, or *Full* dynamically from real floor capacity and 90-minute windows.
-- **Special Occasion & Accessibility Tags**: Supports *Birthday*, *Anniversary*, *Wheelchair*, *High Chair*, and *Allergy* notes.
-- **Instant Confirmation & Self-Service Management**: Generates a copyable `TF-XXXX` confirmation code and lets guests look up live status or cancel (immediately freeing tables on the Host Stand).
+## 1. Problem Understanding
+Busy restaurants lose covers and frustrate diners during peak service because of five connected operational bottlenecks:
+1. **Outside-restaurant waiting & crowding**: Walk-in guests gather around the host stand without knowing real wait times or queue position.
+2. **Poor table utilization**: Seating a party of 2 at a 6-top wastes seats, while large groups (7–10) struggle to get adjacent tables combined cleanly.
+3. **Double-bookings & timing overlaps**: Bookings collide when dining duration (90 minutes) isn't enforced across floor capacity.
+4. **No-show revenue leakage**: Reserved tables sit empty past the grace period while walk-ins leave.
+5. **Turnover & cleaning blind spots**: Hosts lack live visibility into dining stages (*Just Seated → Mains → Check Dropped → Needs Cleaning*).
 
 ---
 
-## 2-Minute Judge Walkthrough
+## 2. Solution Overview — 3 Roles, One Live State
+**TableFlow** is a responsive, hospitality-first web application combining three connected roles over a unified real-time operational engine:
 
-1. **Overdue No-Show Recovery**: On load (Friday 7:45 PM peak rush), click **Mark No-Show & Release** on overdue `TF-4821` (Marcus Vance) — Table `M6` immediately returns to Available.
-2. **Large-Party Table Combining**: Open the **Waitlist** tab and hover/click **Seat Best Fit (M4+M5)** on Nadia Kapoor (party of 7) — `M4` and `M5` seat together as a linked `Combined M4+M5` group.
-3. **Cleaning Buffer & Turnover**: Click `P1` (*Cleaning*) → **Mark Ready (Available)**, or click **+15m** in the top bar to watch dining stages progress, bused tables open up, and late arrivals trigger alerts.
-4. **Live Guest Booking Sync**: Switch to **Guest Booking**, book a party of 9 at `9:30 PM`, copy the generated `TF-XXXX` code, click **View Live on Host Stand**, then test cancelling it under **Manage Booking**.
+| Role | Workspace | Capabilities |
+| :--- | :--- | :--- |
+| **Host / Staff** | **Host Stand** | Interactive floor plan across 3 zones (*Main Dining, Garden Patio, Quiet Booths*), Best-Fit seating & adjacent table combining (`M4 + M5`), 4-stage turnover + cleaning buffer, 15-min no-show recovery, Reservations Queue, Waitlist **Call/Notify (5-min hold)**, `+15m` shift simulator, and live Shift KPIs. |
+| **Guest / Diner** | **Guest Portal** | Zero-login **Self-Join Live Queue** with live wait times by party size before joining, instant **Digital Queue Pass (`Q-XXX`)** with live status (`In Queue → Table Ready → Seated`) & 1-click *Leave Queue*, capacity-aware **Reserve a Table** with instant **`TF-XXXX`** confirmation code, and self-service pass/booking lookup. |
+| **Outside Entrance Screen** | **Lobby Display** | Read-only entrance display showing **Now Calling** tokens, **Up Next** queue with **masked PII** (`Priya M.`, zero phone numbers or private notes), and live wait estimates by party size. |
 
----
-
-## Architecture & Tech Stack
-
-- **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons.
-- **Design System**: Calm, editorial hospitality palette (warm linen `#FAF8F5`, crisp white cards `#FFFFFF`, warm charcoal `#1C1917`, forest green `#2F6F4E`, warm amber `#B45309`, slate `#334155`).
-- **Persistence**: Clean `storageService` abstraction backed by `localStorage` for instant zero-backend GitHub Pages sandboxing (swappable for Postgres/Supabase with row-level locking in production).
-- **Documentation**: See [PLAN.md](./PLAN.md) for architecture & requirement mapping and [PROMPTS.md](./PROMPTS.md) for the full AI prompt log.
+### Built-In Validation, Security & RBAC
+- **Kiosk Lock (Staff PIN `1234`)**: Lock the tablet into Guest/Lobby mode so diners outside cannot access Host Stand controls without entering the Staff PIN (`1234`).
+- **Centralized Input Validation (`src/utils/validation.ts`)**: Rejects HTML/XSS characters (`<` `>`), validates phone formats (7–15 digits), enforces party size bounds (`1–10`), caps notes (`160` chars), blocks past dates/slots, and prevents **duplicate-phone queue/booking spam**.
+- **Privacy & Storage Safety**: Lobby Display masks surnames and hides all phone/dietary details; `storageService.ts` validates persisted JSON defensively and falls back safely on corruption.
 
 ---
 
-## Local Development & Verification
+## 3. Architecture & Engineering Trade-offs
+See [PLAN.md](./PLAN.md) for the full design document and [PROMPTS.md](./PROMPTS.md) for the complete iterative prompt log.
+
+- **Stack**: React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide Icons.
+- **Persistence (`localStorage` behind `storageService`)**: Runs 100% client-side on GitHub Pages so every evaluator gets an instant, zero-latency isolated sandbox on any phone or laptop without overwriting other testers. In production, `storageService` swaps cleanly to Postgres/Supabase Realtime with row-level locking (`SELECT ... FOR UPDATE`).
+- **Design Direction**: Calm hospitality palette (`#FAF8F5` linen canvas, `#FFFFFF` cards, `#1C1917` charcoal ink, forest green / warm amber / slate status semantics) — deliberately avoiding generic AI gradients or visual clutter.
+
+---
+
+## 4. Run Locally
 
 ```bash
 npm install
-npm test        # Runs automated unit tests for the seating & scheduling engine
-npm run build   # Strict TypeScript check + Vite production bundle
-npm run dev     # Starts local dev server
+npm test        # Runs 19 automated engine & validation unit tests
+npm run dev     # Starts local dev server at http://localhost:5173/stark-vibeathon-2026/
+npm run build   # Type-checks and builds production bundle into dist/
 ```
+
+---
+
+## 5. 2-Minute Live Demo Walkthrough
+1. **Peak Rush Overview (Host Stand)**: Explore the Friday 7:45 PM dinner rush floor plan (14 tables / 54 seats across 3 zones) and live KPIs.
+2. **Solve Outside Waiting**: Switch to **Guest Portal → Join Live Queue**, check live wait brackets, join to get **Live Queue Pass (`Q-104`)**, view **Lobby Display** (masked PII), then switch to **Host Stand → Waitlist → Call / Notify → Seat Now**.
+3. **Smart Floor Operations**: Release the overdue reservation (`TF-4821`) in 1 click, seat a party of 8 at combined **`M4 + M5`**, and advance a table through **Check Dropped → Needs Cleaning → Mark Ready**.
+4. **Guest Self-Booking & Conflict Guard**: Book a table in **Guest Portal → Reserve a Table**, copy the `TF-XXXX` confirmation code, verify it syncs live to Host Stand, and toggle **Kiosk Lock (PIN `1234`)**.
+5. **Live Shift Simulation**: Click **`+15m`** in the header to watch dining stages progress, cleaning finish, and wait times recalculate dynamically—or click **Reset Demo** anytime.

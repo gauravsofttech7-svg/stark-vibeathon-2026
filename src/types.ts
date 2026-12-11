@@ -24,6 +24,7 @@ export interface RestaurantTable {
   diningStage?: DiningStage;
   seatedAt?: number; // timestamp in ms
   currentReservationId?: string;
+  currentWaitlistId?: string;
   currentGuestName?: string;
   currentPartySize?: number;
 }
@@ -52,10 +53,11 @@ export interface Reservation {
   isLate?: boolean;
 }
 
-export type WaitlistStatus = 'waiting' | 'seated' | 'left';
+export type WaitlistStatus = 'waiting' | 'notified' | 'seated' | 'left';
 
 export interface WaitlistEntry {
   id: string;
+  token: string;
   guestName: string;
   phone: string;
   partySize: number;
@@ -63,6 +65,8 @@ export interface WaitlistEntry {
   quotedWaitMin: number;
   joinedAt: number;
   status: WaitlistStatus;
+  notifiedAt?: number;
+  notifiedTableIds?: string[];
   notes?: string;
 }
 

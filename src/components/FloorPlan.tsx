@@ -6,11 +6,12 @@ import {
   formatTime12h,
   isReservationOverdue,
 } from '../engine/seatingEngine';
-import type { Reservation, RestaurantTable, ZoneId } from '../types';
+import type { Reservation, RestaurantTable, WaitlistEntry, ZoneId } from '../types';
 
 interface FloorPlanProps {
   tables: RestaurantTable[];
   reservations: Reservation[];
+  waitlist: WaitlistEntry[];
   shiftDate: string;
   shiftTime: string;
   selectedZone: ZoneId | 'all';
@@ -25,6 +26,7 @@ const ZONES: ZoneId[] = ['main', 'patio', 'booth'];
 export function FloorPlan({
   tables,
   reservations,
+  waitlist,
   shiftDate,
   shiftTime,
   selectedZone,
@@ -38,6 +40,13 @@ export function FloorPlan({
   const getLinkedReservation = (table: RestaurantTable): Reservation | undefined => {
     if (table.currentReservationId) {
       return reservations.find((r) => r.id === table.currentReservationId);
+    }
+    return undefined;
+  };
+
+  const getLinkedWaitlist = (table: RestaurantTable): WaitlistEntry | undefined => {
+    if (table.currentWaitlistId) {
+      return waitlist.find((w) => w.id === table.currentWaitlistId);
     }
     return undefined;
   };
@@ -170,6 +179,7 @@ export function FloorPlan({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {zoneTables.map((table) => {
                   const linkedRes = getLinkedReservation(table);
+                  const linkedWl = getLinkedWaitlist(table);
                   const nextRes = getNextReservationForTable(table);
                   const overdue = linkedRes
                     ? isReservationOverdue(linkedRes, shiftDate, shiftTime)
@@ -230,10 +240,16 @@ export function FloorPlan({
                             className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                               overdue
                                 ? 'bg-[#FEE2E2] text-[#B91C1C]'
-                                : 'bg-[#FEF3C7] text-[#B45309]'
+                                : linkedWl
+                                  ? 'bg-[#EBF5EF] text-[#2F6F4E]'
+                                  : 'bg-[#FEF3C7] text-[#B45309]'
                             }`}
                           >
-                            {overdue ? 'Overdue' : 'Reserved'}
+                            {overdue
+                              ? 'Overdue'
+                              : linkedWl
+                                ? `5m Hold · ${linkedWl.token}`
+                                : 'Reserved'}
                           </span>
                         )}
                         {table.status === 'seated' && (
@@ -268,16 +284,25 @@ export function FloorPlan({
                         {table.status === 'reserved' && (
                           <>
                             <p className="truncate text-sm font-semibold text-[#1C1917]">
-                              {linkedRes?.guestName ?? table.currentGuestName ?? 'Reserved'}
+                              {linkedRes?.guestName ??
+                                linkedWl?.guestName ??
+                                table.currentGuestName ??
+                                'Reserved'}
                             </p>
                             <p
                               className={`mt-1 text-xs tabular-nums ${
-                                overdue ? 'font-medium text-[#B91C1C]' : 'text-[#78716C]'
+                                overdue
+                                  ? 'font-medium text-[#B91C1C]'
+                                  : linkedWl
+                                    ? 'font-medium text-[#2F6F4E]'
+                                    : 'text-[#78716C]'
                               }`}
                             >
                               {linkedRes
                                 ? `${formatTime12h(linkedRes.timeSlot)} · Party of ${linkedRes.partySize}`
-                                : `Party of ${table.currentPartySize ?? table.capacity}`}
+                                : linkedWl
+                                  ? `Queue called · Party of ${linkedWl.partySize}`
+                                  : `Party of ${table.currentPartySize ?? table.capacity}`}
                             </p>
                           </>
                         )}

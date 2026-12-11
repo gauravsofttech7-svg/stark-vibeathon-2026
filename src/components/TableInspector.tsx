@@ -19,12 +19,18 @@ import {
   isReservationOverdue,
   timeToMinutes,
 } from '../engine/seatingEngine';
-import type { DiningStage, Reservation, RestaurantTable } from '../types';
+import type {
+  DiningStage,
+  Reservation,
+  RestaurantTable,
+  WaitlistEntry,
+} from '../types';
 
 interface TableInspectorProps {
   table: RestaurantTable | null;
   allTables: RestaurantTable[];
   reservations: Reservation[];
+  waitlist: WaitlistEntry[];
   shiftDate: string;
   shiftTime: string;
   onClose: () => void;
@@ -38,6 +44,8 @@ interface TableInspectorProps {
   onMarkReady: (tableId: string) => void;
   onSeatReservation: (reservationId: string) => void;
   onMarkNoShow: (reservationId: string) => void;
+  onSeatWaitlist: (waitlistId: string, tableIds: string[]) => void;
+  onReleaseNotifiedWaitlist: (waitlistId: string) => void;
 }
 
 const STAGES: DiningStage[] = ['just_seated', 'mains', 'check_dropped'];
@@ -46,6 +54,7 @@ export function TableInspector({
   table,
   allTables,
   reservations,
+  waitlist,
   shiftDate,
   shiftTime,
   onClose,
@@ -55,6 +64,8 @@ export function TableInspector({
   onMarkReady,
   onSeatReservation,
   onMarkNoShow,
+  onSeatWaitlist,
+  onReleaseNotifiedWaitlist,
 }: TableInspectorProps) {
   const [guestName, setGuestName] = useState('');
   const [partySize, setPartySize] = useState(2);
@@ -106,6 +117,10 @@ export function TableInspector({
 
   const linkedRes = table.currentReservationId
     ? reservations.find((r) => r.id === table.currentReservationId)
+    : undefined;
+
+  const linkedWaitlist = table.currentWaitlistId
+    ? waitlist.find((w) => w.id === table.currentWaitlistId)
     : undefined;
 
   const upcomingRes = reservations
@@ -482,25 +497,38 @@ export function TableInspector({
                 className={`rounded-xl border p-4 ${
                   overdue
                     ? 'border-[#FCA5A5] bg-[#FEF2F2]'
-                    : 'border-[#F3D5A5] bg-[#FFFBEB]'
+                    : linkedWaitlist
+                      ? 'border-[#C6DFD1] bg-[#EBF5EF]/70'
+                      : 'border-[#F3D5A5] bg-[#FFFBEB]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p
                       className={`text-xs font-semibold uppercase tracking-wide ${
-                        overdue ? 'text-[#B91C1C]' : 'text-[#B45309]'
+                        overdue
+                          ? 'text-[#B91C1C]'
+                          : linkedWaitlist
+                            ? 'text-[#2F6F4E]'
+                            : 'text-[#B45309]'
                       }`}
                     >
-                      {overdue ? 'Overdue Reservation (>15m)' : 'Held for Reservation'}
+                      {overdue
+                        ? 'Overdue Reservation (>15m)'
+                        : linkedWaitlist
+                          ? 'Held for Live Queue (5-Min Hold)'
+                          : 'Held for Reservation'}
                     </p>
                     <p className="mt-1 text-base font-semibold text-[#1C1917]">
-                      {linkedRes?.guestName ?? table.currentGuestName ?? 'Reserved Guest'}
+                      {linkedRes?.guestName ??
+                        linkedWaitlist?.guestName ??
+                        table.currentGuestName ??
+                        'Reserved Guest'}
                     </p>
                   </div>
-                  {linkedRes && (
+                  {(linkedRes || linkedWaitlist) && (
                     <span className="rounded bg-white/80 px-2 py-0.5 font-mono text-xs font-semibold text-[#57534E] border border-black/10">
-                      {linkedRes.code}
+                      {linkedRes ? linkedRes.code : linkedWaitlist?.token}
                     </span>
                   )}
                 </div>
@@ -525,6 +553,17 @@ export function TableInspector({
                     )}
                     {linkedRes.notes && (
                       <p className="pt-1 italic text-[#57534E]">"{linkedRes.notes}"</p>
+                    )}
+                  </div>
+                )}
+
+                {linkedWaitlist && (
+                  <div className="mt-2.5 space-y-1.5 text-xs text-[#57534E]">
+                    <p>
+                      Party of {linkedWaitlist.partySize} · {linkedWaitlist.phone}
+                    </p>
+                    {linkedWaitlist.notes && (
+                      <p className="pt-1 italic text-[#57534E]">"{linkedWaitlist.notes}"</p>
                     )}
                   </div>
                 )}
@@ -562,6 +601,36 @@ export function TableInspector({
                   >
                     <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                     <span>Mark No-Show &amp; Release Table</span>
+                  </button>
+                </div>
+              ) : linkedWaitlist ? (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSeatWaitlist(
+                        linkedWaitlist.id,
+                        linkedWaitlist.notifiedTableIds?.length
+                          ? linkedWaitlist.notifiedTableIds
+                          : [table.id, ...(table.combinedWith ?? [])]
+                      );
+                      onClose();
+                    }}
+                    className="w-full rounded-lg bg-[#2F6F4E] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#25593E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309]"
+                  >
+                    Guest Arrived — Seat Queue Party
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReleaseNotifiedWaitlist(linkedWaitlist.id);
+                      onClose();
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#FCA5A5] bg-[#FFFFFF] px-4 py-2.5 text-sm font-medium text-[#B91C1C] transition-colors hover:bg-[#FEF2F2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309]"
+                  >
+                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                    <span>No-Show / Release Table</span>
                   </button>
                 </div>
               ) : (

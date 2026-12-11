@@ -10,10 +10,14 @@ import {
   findBestFitForSlot,
   findBestFitNow,
   generateBookingCode,
+  generateQueueToken,
   getImminentConflictReservation,
+  getLiveWaitTimesByBracket,
   getSlotAvailability,
   getTodayDateString,
   isReservationOverdue,
+  isTableBlockedAtSlot,
+  maskGuestName,
   timesOverlap,
 } from '../src/engine/seatingEngine';
 
@@ -401,4 +405,160 @@ test('getImminentConflictReservation and applyReservationHolds enforce 90m guard
   assert.equal(m5.status, 'reserved');
   assert.deepEqual(m4.combinedWith, ['t-m5']);
   assert.deepEqual(m5.combinedWith, ['t-m4']);
+});
+
+test('generateQueueToken issues sequential Q-XXX tokens and handles empty or gapped queues', () => {
+  const state = createSeedState();
+  // Seed has Q-101, Q-102, Q-103 -> next must be Q-104
+  assert.deepEqual(
+    state.waitlist.map((w) => w.token),
+    ['Q-101', 'Q-102', 'Q-103']
+  );
+  assert.equal(generateQueueToken(state.waitlist), 'Q-104');
+
+  // Empty queue starts at Q-101
+  assert.equal(generateQueueToken([]), 'Q-101');
+
+  // Non-contiguous tokens pick max + 1
+  assert.equal(
+    generateQueueToken([{ token: 'Q-101' }, { token: 'Q-112' }, { token: 'Q-105' }]),
+    'Q-113'
+  );
+});
+
+test('maskGuestName formats privacy-safe names for Lobby Display', () => {
+  assert.equal(maskGuestName('Priya Mehta'), 'Priya M.');
+  assert.equal(maskGuestName("Liam O'Connor"), 'Liam O.');
+  assert.equal(maskGuestName('Rachel & Noah Park'), 'Rachel & Noah P.');
+  assert.equal(maskGuestName('Alex'), 'Alex');
+  assert.equal(maskGuestName('   '), 'Guest');
+});
+
+test('getLiveWaitTimesByBracket computes all 4 party-size brackets and reflects floor/queue state', () => {
+  const state = createSeedState();
+  const today = getTodayDateString();
+
+  const brackets = getLiveWaitTimesByBracket(
+    state.tables,
+    state.reservations,
+    state.waitlist,
+    today,
+    state.shiftTime
+  );
+  assert.equal(brackets.length, 4);
+  assert.deepEqual(
+    brackets.map((b) => b.id),
+    ['1-2', '3-4', '5-6', '7-8']
+  );
+
+  // At 19:45, 3-4 guests have B2, M4, M5 open -> Ready Now (0m)
+  const b34 = brackets.find((b) => b.id === '3-4')!;
+  assert.equal(b34.minutes, 0);
+  assert.equal(b34.partiesWaiting, 1); // Rachel & Noah Park (party of 4)
+
+  // 7-8 guests have 1 party ahead (Nadia, party 7) competing for M4+M5 -> positive wait
+  const b78 = brackets.find((b) => b.id === '7-8')!;
+  assert.ok(b78.minutes > 0, `Expected positive wait for 7-8 guests with Nadia ahead, got ${b78.minutes}`);
+  assert.equal(b78.partiesWaiting, 1);
+});
+
+test('Tables held for notified waitlist guests block overlapping immediate slots & count in active KPIs', () => {
+  const state = createSeedState();
+  const today = getTodayDateString();
+
+  // Simulate notifying Q-101 (Nadia, party 7) and holding M4 + M5
+  const heldTables = state.tables.map((t) =>
+    t.id === 't-m4' || t.id === 't-m5'
+      ? {
+          ...t,
+          status: 'reserved' as const,
+          currentWaitlistId: 'wl-1',
+          currentGuestName: 'Nadia Kapoor',
+          currentPartySize: 7,
+          combinedWith: [t.id === 't-m4' ? 't-m5' : 't-m4'],
+        }
+      : t
+  );
+  const notifiedWaitlist = state.waitlist.map((w) =>
+    w.id === 'wl-1'
+      ? {
+          ...w,
+          status: 'notified' as const,
+          notifiedAt: Date.now(),
+          notifiedTableIds: ['t-m4', 't-m5'],
+        }
+      : w
+  );
+
+  // M4 must be blocked at 20:00 (within 90m of 19:45) so online booking doesn't collide with notified hold
+  const m4 = heldTables.find((t) => t.id === 't-m4')!;
+  assert.equal(
+    isTableBlockedAtSlot(m4, today, '20:00', state.reservations, today, '19:45'),
+    true
+  );
+
+  // Another walk-in party of 4 should match B2 instead of colliding with M4/M5
+  const match4 = findBestFitNow(heldTables, state.reservations, 4, 'any', today, '19:45');
+  assert.ok(match4);
+  assert.deepEqual(match4.labels, ['B2']);
+
+  // KPIs still count all 3 active parties (1 notified + 2 waiting)
+  const kpis = computeShiftKpis(
+    { ...state, tables: heldTables, waitlist: notifiedWaitlist },
+    today
+  );
+  assert.equal(kpis.activeWaitlistCount, 3);
+  assert.equal(kpis.waitingGuestsCount, 13); // 7 + 2 + 4
+});
+
+import {
+  findDuplicateActiveQueueEntry,
+  findDuplicateReservation,
+  sanitizeNotes,
+  validateGuestName,
+  validatePhoneNumber,
+} from '../src/utils/validation';
+
+test('validateGuestName rejects short names and HTML/XSS angle brackets', () => {
+  assert.equal(validateGuestName('A').valid, false);
+  assert.equal(validateGuestName('<script>alert(1)</script>').valid, false);
+  const ok = validateGuestName('  Gaurav   Deshmukh  ');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.value, 'Gaurav Deshmukh');
+});
+
+test('validatePhoneNumber rejects letters/short inputs and accepts valid phones', () => {
+  assert.equal(validatePhoneNumber('abc-1234567').valid, false);
+  assert.equal(validatePhoneNumber('12345').valid, false);
+  assert.equal(validatePhoneNumber('+91 98230 11223').valid, true);
+  assert.equal(validatePhoneNumber('555-0199').valid, true);
+});
+
+test('sanitizeNotes strips angle brackets and caps at 160 chars', () => {
+  const cleaned = sanitizeNotes('<b>Allergy</b> ' + 'x'.repeat(200));
+  assert.ok(cleaned);
+  assert.equal(cleaned!.includes('<'), false);
+  assert.equal(cleaned!.length, 160);
+});
+
+test('anti-spam duplicate guards catch active queue and duplicate reservation phones', () => {
+  const state = createSeedState();
+  const today = getTodayDateString();
+  const existingWl = state.waitlist[0];
+  assert.ok(findDuplicateActiveQueueEntry(state.waitlist, existingWl.phone));
+  assert.equal(findDuplicateActiveQueueEntry(state.waitlist, '999-888-7777'), null);
+
+  const existingRes = state.reservations.find((r) => r.status === 'confirmed')!;
+  assert.ok(
+    findDuplicateReservation(
+      state.reservations,
+      existingRes.phone,
+      existingRes.date,
+      existingRes.timeSlot
+    )
+  );
+  assert.equal(
+    findDuplicateReservation(state.reservations, '999-888-7777', today, existingRes.timeSlot),
+    null
+  );
 });

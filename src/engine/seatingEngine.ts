@@ -12,6 +12,7 @@ export const DINING_DURATION_MIN = 90;
 export const NO_SHOW_GRACE_MIN = 15;
 export const CLEANING_TURNOVER_MIN = 8;
 export const RESERVATION_HOLD_LEAD_MIN = 30;
+export const WAITLIST_HOLD_MIN = 5;
 
 export const STAGE_REMAINING_MIN: Record<DiningStage, number> = {
   just_seated: 68,
@@ -95,6 +96,36 @@ export function generateBookingCode(existingCodes: Set<string>): string {
     }
   }
   return `TF-${String(Date.now()).slice(-4)}`;
+}
+
+/**
+ * Generates the next sequential queue token (e.g. Q-101, Q-104) based on existing waitlist entries.
+ */
+export function generateQueueToken(existingWaitlist: Pick<WaitlistEntry, 'token'>[]): string {
+  let maxNum = 100;
+  for (const entry of existingWaitlist) {
+    const match = /^Q-(\d+)$/i.exec((entry.token ?? '').trim());
+    if (match) {
+      const parsed = Number(match[1]);
+      if (!Number.isNaN(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return `Q-${maxNum + 1}`;
+}
+
+/**
+ * Masks a guest's full name for public entrance displays (e.g., "Priya Mehta" -> "Priya M.").
+ */
+export function maskGuestName(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Guest';
+  if (parts.length === 1) return parts[0];
+  const last = parts[parts.length - 1];
+  const initial = last.charAt(0).toUpperCase();
+  const leading = parts.slice(0, -1).join(' ');
+  return `${leading} ${initial}.`;
 }
 
 /**
@@ -215,6 +246,14 @@ export function isTableBlockedAtSlot(
     } else if (table.status === 'cleaning') {
       const freeAtMin = nowMin + CLEANING_TURNOVER_MIN;
       if (reqMin < freeAtMin) return true;
+    } else if (
+      table.status === 'reserved' &&
+      table.currentWaitlistId
+    ) {
+      // Table currently held for a notified walk-in party (5-min hold before seating)
+      if (reqMin < nowMin + DINING_DURATION_MIN) {
+        return true;
+      }
     } else if (
       table.status === 'reserved' &&
       table.currentReservationId &&
@@ -733,6 +772,75 @@ export function estimateWalkInWait(
   };
 }
 
+export interface LiveWaitBracket {
+  id: '1-2' | '3-4' | '5-6' | '7-8';
+  label: string;
+  shortLabel: string;
+  samplePartySize: number;
+  minutes: number;
+  partiesWaiting: number;
+  reason: string;
+}
+
+const WAIT_BRACKETS: ReadonlyArray<{
+  id: LiveWaitBracket['id'];
+  label: string;
+  shortLabel: string;
+  samplePartySize: number;
+  minSize: number;
+  maxSize: number;
+}> = [
+  { id: '1-2', label: '1–2 Guests', shortLabel: '1–2', samplePartySize: 2, minSize: 1, maxSize: 2 },
+  { id: '3-4', label: '3–4 Guests', shortLabel: '3–4', samplePartySize: 4, minSize: 3, maxSize: 4 },
+  { id: '5-6', label: '5–6 Guests', shortLabel: '5–6', samplePartySize: 6, minSize: 5, maxSize: 6 },
+  { id: '7-8', label: '7–8 Guests', shortLabel: '7+', samplePartySize: 8, minSize: 7, maxSize: 10 },
+];
+
+/**
+ * Computes live walk-in wait time estimates across standard party size brackets
+ * for both Guest Portal ("Join Live Queue") and Lobby Entrance Display.
+ */
+export function getLiveWaitTimesByBracket(
+  tables: RestaurantTable[],
+  reservations: Reservation[],
+  waitlist: WaitlistEntry[],
+  shiftDate: string,
+  shiftTime: string
+): LiveWaitBracket[] {
+  const waitingOnly = waitlist.filter((w) => w.status === 'waiting');
+
+  return WAIT_BRACKETS.map((bracket) => {
+    const ahead = countCompetingWaitlistAhead(
+      waitingOnly,
+      bracket.samplePartySize,
+      'any',
+      waitingOnly.length
+    );
+    const est = estimateWalkInWait(
+      tables,
+      reservations,
+      bracket.samplePartySize,
+      'any',
+      shiftDate,
+      shiftTime,
+      ahead
+    );
+    const partiesWaiting = waitingOnly.filter(
+      (w) => w.partySize >= bracket.minSize && w.partySize <= bracket.maxSize
+    ).length;
+
+    return {
+      id: bracket.id,
+      label: bracket.label,
+      shortLabel: bracket.shortLabel,
+      samplePartySize: bracket.samplePartySize,
+      minutes: est.minutes,
+      partiesWaiting,
+      reason: est.reason,
+    };
+  });
+}
+
 export interface ShiftKpis {
   totalSeats: number;
   occupiedSeats: number;
@@ -769,14 +877,17 @@ export function computeShiftKpis(state: RestaurantState, shiftDate: string): Shi
 
   const occupancyPct = totalSeats > 0 ? Math.round((occupiedSeats / totalSeats) * 100) : 0;
 
-  const activeWaitlist = state.waitlist.filter((w) => w.status === 'waiting');
+  const activeWaitlist = state.waitlist.filter(
+    (w) => w.status === 'waiting' || w.status === 'notified'
+  );
+  const waitingOnly = state.waitlist.filter((w) => w.status === 'waiting');
   const waitingGuestsCount = activeWaitlist.reduce((sum, w) => sum + w.partySize, 0);
 
   let avgWaitMin = 0;
-  if (activeWaitlist.length > 0) {
-    const totalWait = activeWaitlist.reduce((sum, entry, idx) => {
+  if (waitingOnly.length > 0) {
+    const totalWait = waitingOnly.reduce((sum, entry, idx) => {
       const ahead = countCompetingWaitlistAhead(
-        activeWaitlist,
+        waitingOnly,
         entry.partySize,
         entry.zonePreference,
         idx
@@ -792,7 +903,7 @@ export function computeShiftKpis(state: RestaurantState, shiftDate: string): Shi
       );
       return sum + est.minutes;
     }, 0);
-    avgWaitMin = Math.round(totalWait / activeWaitlist.length);
+    avgWaitMin = Math.round(totalWait / waitingOnly.length);
   }
 
   const nonCancelledReservations = state.reservations.filter(
@@ -909,6 +1020,7 @@ export function advanceShiftClock(
         currentGuestName: undefined,
         currentPartySize: undefined,
         currentReservationId: undefined,
+        currentWaitlistId: undefined,
       };
     }
 

@@ -9,21 +9,37 @@ import {
   Link2,
   MapPin,
   Search,
+  Sparkles,
+  Ticket,
   Users,
   XCircle,
 } from 'lucide-react';
 import {
   ZONE_LABELS,
+  countCompetingWaitlistAhead,
+  estimateWalkInWait,
   formatTime12h,
+  getLiveWaitTimesByBracket,
   getSlotAvailability,
 } from '../engine/seatingEngine';
 import type {
   Reservation,
   RestaurantTable,
   SpecialTag,
+  WaitlistEntry,
   ZoneId,
 } from '../types';
-import type { NewReservationInput } from './OperationsPanel';
+import { DigitalQueuePass } from './DigitalQueuePass';
+import type { NewReservationInput, NewWaitlistInput } from './OperationsPanel';
+import {
+  findDuplicateActiveQueueEntry,
+  findDuplicateReservation,
+  sanitizeNotes,
+  validateGuestName,
+  validatePhoneNumber,
+} from '../utils/validation';
+
+export type GuestSubTab = 'queue' | 'book' | 'manage';
 
 const GUEST_TAGS: SpecialTag[] = [
   'Birthday',
@@ -37,28 +53,50 @@ interface GuestBookingViewProps {
   restaurantName: string;
   tables: RestaurantTable[];
   reservations: Reservation[];
+  waitlist: WaitlistEntry[];
   shiftDate: string;
   shiftTime: string;
+  activeSubTab: GuestSubTab;
+  activeQueuePassId: string | null;
+  onChangeSubTab: (tab: GuestSubTab) => void;
+  onSetActiveQueuePassId: (id: string | null) => void;
   onCreateReservation: (
     input: NewReservationInput
   ) => { ok: boolean; reservation?: Reservation; error?: string };
   onCancelReservation: (reservationId: string) => void;
+  onAddWaitlist: (input: NewWaitlistInput) => WaitlistEntry;
+  onLeaveWaitlist: (waitlistId: string) => void;
   onSwitchToHost: () => void;
+  onSwitchToLobby: () => void;
 }
 
 export function GuestBookingView({
   restaurantName,
   tables,
   reservations,
+  waitlist,
   shiftDate,
   shiftTime,
+  activeSubTab,
+  activeQueuePassId,
+  onChangeSubTab,
+  onSetActiveQueuePassId,
   onCreateReservation,
   onCancelReservation,
+  onAddWaitlist,
+  onLeaveWaitlist,
   onSwitchToHost,
+  onSwitchToLobby,
 }: GuestBookingViewProps) {
-  const [subTab, setSubTab] = useState<'book' | 'manage'>('book');
+  // Walk-In Live Queue form state
+  const [queuePartySize, setQueuePartySize] = useState(2);
+  const [queueZone, setQueueZone] = useState<ZoneId | 'any'>('any');
+  const [queueName, setQueueName] = useState('');
+  const [queuePhone, setQueuePhone] = useState('');
+  const [queueNotes, setQueueNotes] = useState('');
+  const [queueErrors, setQueueErrors] = useState<{ name?: string; phone?: string }>({});
 
-  // Booking form state
+  // Reservation Booking form state
   const [partySize, setPartySize] = useState(2);
   const [date, setDate] = useState(shiftDate);
   const [zonePreference, setZonePreference] = useState<ZoneId | 'any'>('any');
@@ -77,12 +115,55 @@ export function GuestBookingView({
     useState<Reservation | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Manage / Lookup state
+  // Check Pass / Booking Lookup state
   const [lookupInput, setLookupInput] = useState('');
   const [lookupResult, setLookupResult] = useState<{
     searched: boolean;
     code: string;
   }>({ searched: false, code: '' });
+
+  // Live wait brackets for Join Live Queue strip
+  const waitBrackets = useMemo(
+    () =>
+      getLiveWaitTimesByBracket(
+        tables,
+        reservations,
+        waitlist,
+        shiftDate,
+        shiftTime
+      ),
+    [tables, reservations, waitlist, shiftDate, shiftTime]
+  );
+
+  // Live estimate for currently selected party size & zone in Join Live Queue form
+  const queueJoinEstimate = useMemo(() => {
+    const waitingOnly = waitlist.filter((w) => w.status === 'waiting');
+    const ahead = countCompetingWaitlistAhead(
+      waitingOnly,
+      queuePartySize,
+      queueZone,
+      waitingOnly.length
+    );
+    const estimate = estimateWalkInWait(
+      tables,
+      reservations,
+      queuePartySize,
+      queueZone,
+      shiftDate,
+      shiftTime,
+      ahead
+    );
+    return { ...estimate, ahead };
+  }, [waitlist, tables, reservations, queuePartySize, queueZone, shiftDate, shiftTime]);
+
+  // Active Digital Queue Pass synced live with state.waitlist
+  const activeQueueEntry = useMemo(
+    () =>
+      activeQueuePassId
+        ? waitlist.find((w) => w.id === activeQueuePassId) ?? null
+        : null,
+    [waitlist, activeQueuePassId]
+  );
 
   const slotAvailability = useMemo(
     () =>
@@ -119,6 +200,22 @@ export function GuestBookingView({
     );
   }, [lookupResult, reservations]);
 
+  const foundQueuePass = useMemo(() => {
+    if (!lookupResult.searched || !lookupResult.code) return null;
+    const normalized = lookupResult.code.trim().toUpperCase();
+    return (
+      waitlist.find((w) => w.token.toUpperCase() === normalized) ?? null
+    );
+  }, [lookupResult, waitlist]);
+
+  const activeQueueTokens = useMemo(
+    () =>
+      waitlist
+        .filter((w) => w.status === 'notified' || w.status === 'waiting')
+        .slice(0, 4),
+    [waitlist]
+  );
+
   const getTableLabels = (ids: string[]) =>
     ids
       .map((id) => tables.find((t) => t.id === id)?.label)
@@ -131,6 +228,42 @@ export function GuestBookingView({
     );
   };
 
+  const handleQueueSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errors: { name?: string; phone?: string } = {};
+    const nameCheck = validateGuestName(queueName);
+    if (!nameCheck.valid) {
+      errors.name = nameCheck.error;
+    }
+    const phoneCheck = validatePhoneNumber(queuePhone);
+    if (!phoneCheck.valid) {
+      errors.phone = phoneCheck.error;
+    } else {
+      const duplicate = findDuplicateActiveQueueEntry(waitlist, phoneCheck.value);
+      if (duplicate) {
+        errors.phone = `This number already holds active queue pass ${duplicate.token}. Open "Check Pass / Booking" to view it.`;
+      }
+    }
+    if (Object.keys(errors).length > 0) {
+      setQueueErrors(errors);
+      return;
+    }
+
+    const created = onAddWaitlist({
+      guestName: nameCheck.value,
+      phone: phoneCheck.value,
+      partySize: queuePartySize,
+      zonePreference: queueZone,
+      notes: sanitizeNotes(queueNotes),
+    });
+
+    onSetActiveQueuePassId(created.id);
+    setQueueName('');
+    setQueuePhone('');
+    setQueueNotes('');
+    setQueueErrors({});
+  };
+
   const handleBookingSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const errors: typeof formErrors = {};
@@ -139,11 +272,23 @@ export function GuestBookingView({
     } else if (!activeSlotObj) {
       errors.slot = 'Please choose an available dining time above.';
     }
-    if (guestName.trim().length < 2) {
-      errors.name = 'Please enter your full name (at least 2 characters).';
+    const nameCheck = validateGuestName(guestName);
+    if (!nameCheck.valid) {
+      errors.name = nameCheck.error;
     }
-    if (phone.replace(/\D/g, '').length < 7) {
-      errors.phone = 'Please enter a valid mobile number (at least 7 digits).';
+    const phoneCheck = validatePhoneNumber(phone);
+    if (!phoneCheck.valid) {
+      errors.phone = phoneCheck.error;
+    } else if (activeSlotObj) {
+      const dupBooking = findDuplicateReservation(
+        reservations,
+        phoneCheck.value,
+        date,
+        activeSlotObj.timeSlot
+      );
+      if (dupBooking) {
+        errors.phone = `You already have confirmed booking ${dupBooking.code} for this time slot.`;
+      }
     }
 
     if (Object.keys(errors).length > 0) {
@@ -152,14 +297,14 @@ export function GuestBookingView({
     }
 
     const res = onCreateReservation({
-      guestName: guestName.trim(),
-      phone: phone.trim(),
+      guestName: nameCheck.value,
+      phone: phoneCheck.value,
       partySize,
       date,
       timeSlot: activeSlotObj!.timeSlot,
       zonePreference,
       tags,
-      notes: notes.trim() || undefined,
+      notes: sanitizeNotes(notes),
     });
 
     if (!res.ok || !res.reservation) {
@@ -222,31 +367,45 @@ export function GuestBookingView({
   return (
     <div className="mx-auto max-w-3xl">
       {/* Restaurant Hospitality Hero Header */}
-      <div className="mb-6 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+      <div className="mb-5 flex flex-col gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#2F6F4E]">
-            Live Floor Availability
+            Live Floor &amp; Queue Sync
           </p>
           <h1 className="font-display mt-1 text-3xl text-[#1C1917] sm:text-4xl">
             {restaurantName}
           </h1>
           <p className="mt-1 text-sm text-[#57534E]">
-            Real-time table availability synced directly with our dining floor. Instant confirmation, no account required.
+            Join the live walk-in queue from outside, reserve ahead, or check your pass — synced directly with our dining floor.
           </p>
         </div>
 
-        {/* Sub-navigation: Reserve vs Manage */}
+        {/* 3 Clean Responsive Tabs */}
         <div
-          className="flex w-full shrink-0 rounded-lg border border-[#E7E5E4] bg-[#F5F2EC] p-1 sm:w-auto"
+          className="grid w-full grid-cols-3 gap-1 rounded-xl border border-[#E7E5E4] bg-[#F5F2EC] p-1 sm:inline-flex sm:w-auto"
           role="tablist"
+          aria-label="Guest options"
         >
           <button
             type="button"
             role="tab"
-            aria-selected={subTab === 'book'}
-            onClick={() => setSubTab('book')}
-            className={`flex-1 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors sm:flex-none ${
-              subTab === 'book'
+            aria-selected={activeSubTab === 'queue'}
+            onClick={() => onChangeSubTab('queue')}
+            className={`rounded-lg px-2 py-2 text-center text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] sm:whitespace-nowrap sm:px-4 sm:text-xs ${
+              activeSubTab === 'queue'
+                ? 'bg-[#FFFFFF] text-[#1C1917] shadow-xs'
+                : 'text-[#57534E] hover:text-[#1C1917]'
+            }`}
+          >
+            Join Live Queue
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'book'}
+            onClick={() => onChangeSubTab('book')}
+            className={`rounded-lg px-2 py-2 text-center text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] sm:whitespace-nowrap sm:px-4 sm:text-xs ${
+              activeSubTab === 'book'
                 ? 'bg-[#FFFFFF] text-[#1C1917] shadow-xs'
                 : 'text-[#57534E] hover:text-[#1C1917]'
             }`}
@@ -256,21 +415,318 @@ export function GuestBookingView({
           <button
             type="button"
             role="tab"
-            aria-selected={subTab === 'manage'}
-            onClick={() => setSubTab('manage')}
-            className={`flex-1 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors sm:flex-none ${
-              subTab === 'manage'
+            aria-selected={activeSubTab === 'manage'}
+            onClick={() => onChangeSubTab('manage')}
+            className={`rounded-lg px-2 py-2 text-center text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] sm:whitespace-nowrap sm:px-4 sm:text-xs ${
+              activeSubTab === 'manage'
                 ? 'bg-[#FFFFFF] text-[#1C1917] shadow-xs'
                 : 'text-[#57534E] hover:text-[#1C1917]'
             }`}
           >
-            Manage Booking
+            Check Pass / Booking
           </button>
         </div>
       </div>
 
-      {/* BOOKING FLOW */}
-      {subTab === 'book' && (
+      {/* TAB 1: JOIN LIVE QUEUE (OUTSIDE WAITING SOLUTION) */}
+      {activeSubTab === 'queue' && (
+        <div className="space-y-5">
+          {/* Live Wait Times Right Now Strip */}
+          <section
+            aria-label="Live wait times right now"
+            className="rounded-2xl border border-[#E7E5E4] bg-[#FFFFFF] p-4 shadow-xs sm:p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[#2F6F4E]" aria-hidden="true" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#1C1917]">
+                  Live Wait Times Right Now
+                </h2>
+              </div>
+              <span className="text-[11px] text-[#78716C] tabular-nums">
+                As of {formatTime12h(shiftTime)}
+              </span>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {waitBrackets.map((bracket) => {
+                const readyNow = bracket.minutes === 0;
+                return (
+                  <div
+                    key={bracket.id}
+                    className={`rounded-xl border px-3 py-2.5 ${
+                      readyNow
+                        ? 'border-[#C6DFD1] bg-[#EBF5EF]/60'
+                        : 'border-[#ECE8E1] bg-[#FAF8F5]'
+                    }`}
+                  >
+                    <p className="text-[11px] font-medium text-[#57534E]">
+                      {bracket.label}
+                    </p>
+                    <p
+                      className={`mt-1 text-base font-bold tabular-nums ${
+                        readyNow ? 'text-[#2F6F4E]' : 'text-[#1C1917]'
+                      }`}
+                    >
+                      {readyNow ? 'Ready Now' : `~${bracket.minutes} min`}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-[#78716C] tabular-nums">
+                      {bracket.partiesWaiting === 0
+                        ? readyNow
+                          ? 'Open table'
+                          : 'No line ahead'
+                        : `${bracket.partiesWaiting} ahead`}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Either Show Active Live Digital Queue Pass OR Self-Join Form */}
+          {activeQueueEntry ? (
+            <div className="space-y-3">
+              <DigitalQueuePass
+                entry={activeQueueEntry}
+                allWaitlist={waitlist}
+                tables={tables}
+                reservations={reservations}
+                shiftDate={shiftDate}
+                shiftTime={shiftTime}
+                onLeaveQueue={onLeaveWaitlist}
+                onSwitchToLobby={onSwitchToLobby}
+                onSwitchToHost={onSwitchToHost}
+                onJoinAnother={() => onSetActiveQueuePassId(null)}
+              />
+              {(activeQueueEntry.status === 'waiting' ||
+                activeQueueEntry.status === 'notified') && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onSetActiveQueuePassId(null)}
+                    className="text-xs font-medium text-[#57534E] underline decoration-[#D6D3D1] underline-offset-4 hover:text-[#1C1917]"
+                  >
+                    Join queue for another party
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <form
+              onSubmit={handleQueueSubmit}
+              noValidate
+              className="space-y-5 rounded-2xl border border-[#E7E5E4] bg-[#FFFFFF] p-5 shadow-xs sm:p-7"
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <Ticket className="h-4 w-4 text-[#2F6F4E]" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-[#1C1917]">
+                    Get a Digital Queue Pass — No Waiting at the Door
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs text-[#57534E]">
+                  No account needed. Receive your live token immediately and relax nearby until we call your table.
+                </p>
+              </div>
+
+              {/* Party Size */}
+              <fieldset>
+                <legend className="flex items-center gap-1.5 text-sm font-semibold text-[#1C1917]">
+                  <Users className="h-4 w-4 text-[#78716C]" aria-hidden="true" />
+                  1. Party Size
+                </legend>
+                <div className="mt-2.5 grid grid-cols-5 gap-2 sm:grid-cols-10">
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+                    const selected = queuePartySize === num;
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => setQueuePartySize(num)}
+                        aria-pressed={selected}
+                        className={`flex h-11 items-center justify-center rounded-lg border text-sm font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] ${
+                          selected
+                            ? 'border-[#1C1917] bg-[#1C1917] text-white'
+                            : 'border-[#E7E5E4] bg-[#FAF8F5] text-[#1C1917] hover:border-[#A8A29E]'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {/* Seating Area Preference */}
+              <fieldset className="border-t border-[#F0ECE4] pt-5">
+                <legend className="flex items-center gap-1.5 text-sm font-semibold text-[#1C1917]">
+                  <MapPin className="h-4 w-4 text-[#78716C]" aria-hidden="true" />
+                  2. Seating Preference
+                </legend>
+                <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {(
+                    [
+                      { id: 'any', label: 'First Available' },
+                      { id: 'main', label: 'Main Dining' },
+                      { id: 'patio', label: 'Garden Patio' },
+                      { id: 'booth', label: 'Quiet Booths' },
+                    ] as const
+                  ).map((z) => {
+                    const active = queueZone === z.id;
+                    return (
+                      <button
+                        key={z.id}
+                        type="button"
+                        onClick={() => setQueueZone(z.id)}
+                        aria-pressed={active}
+                        className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309] ${
+                          active
+                            ? 'border-[#2F6F4E] bg-[#EBF5EF] text-[#2F6F4E]'
+                            : 'border-[#E7E5E4] bg-[#FAF8F5] text-[#57534E] hover:border-[#A8A29E] hover:text-[#1C1917]'
+                        }`}
+                      >
+                        {z.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {/* Live Quote Preview Box */}
+              <div className="rounded-xl border border-[#E7E5E4] bg-[#FAF8F5] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C1917]">
+                    <Sparkles className="h-3.5 w-3.5 text-[#2F6F4E]" aria-hidden="true" />
+                    Estimated Wait for {queuePartySize}{' '}
+                    {queuePartySize === 1 ? 'Guest' : 'Guests'} ({ZONE_LABELS[queueZone]})
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${
+                      queueJoinEstimate.minutes === 0
+                        ? 'bg-[#EBF5EF] text-[#2F6F4E]'
+                        : 'bg-[#FEF3C7] text-[#B45309]'
+                    }`}
+                  >
+                    {queueJoinEstimate.minutes === 0
+                      ? 'Ready Now'
+                      : `~${queueJoinEstimate.minutes} min`}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#57534E]">
+                  {queueJoinEstimate.reason}
+                  {queueJoinEstimate.ahead > 0
+                    ? ` · ${queueJoinEstimate.ahead} matching ${queueJoinEstimate.ahead === 1 ? 'party' : 'parties'} ahead`
+                    : ' · Next in line for this size'}
+                </p>
+              </div>
+
+              {/* Guest Contact Info */}
+              <div className="space-y-4 border-t border-[#F0ECE4] pt-5">
+                <h3 className="text-sm font-semibold text-[#1C1917]">
+                  3. Your Contact Info
+                </h3>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="queue-guest-name"
+                      className="block text-xs font-medium text-[#57534E]"
+                    >
+                      Full Name <span aria-hidden="true">*</span>
+                    </label>
+                    <input
+                      id="queue-guest-name"
+                      name="queueName"
+                      type="text"
+                      required
+                      autoComplete="name"
+                      aria-invalid={Boolean(queueErrors.name)}
+                      aria-describedby={queueErrors.name ? 'queue-name-err' : undefined}
+                      value={queueName}
+                      onChange={(e) => {
+                        setQueueName(e.target.value);
+                        if (queueErrors.name) {
+                          setQueueErrors((prev) => ({ ...prev, name: undefined }));
+                        }
+                      }}
+                      placeholder="Priya Mehta"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-[#D6D3D1] bg-[#FFFFFF] px-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#B45309]"
+                    />
+                    {queueErrors.name && (
+                      <p id="queue-name-err" role="alert" className="mt-1 text-xs text-[#B91C1C]">
+                        {queueErrors.name}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="queue-guest-phone"
+                      className="block text-xs font-medium text-[#57534E]"
+                    >
+                      Mobile Phone (for table-ready alert) <span aria-hidden="true">*</span>
+                    </label>
+                    <input
+                      id="queue-guest-phone"
+                      name="queuePhone"
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      autoComplete="tel"
+                      aria-invalid={Boolean(queueErrors.phone)}
+                      aria-describedby={queueErrors.phone ? 'queue-phone-err' : undefined}
+                      value={queuePhone}
+                      onChange={(e) => {
+                        setQueuePhone(e.target.value);
+                        if (queueErrors.phone) {
+                          setQueueErrors((prev) => ({ ...prev, phone: undefined }));
+                        }
+                      }}
+                      placeholder="(555) 392-8810"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-[#D6D3D1] bg-[#FFFFFF] px-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#B45309]"
+                    />
+                    {queueErrors.phone && (
+                      <p id="queue-phone-err" role="alert" className="mt-1 text-xs text-[#B91C1C]">
+                        {queueErrors.phone}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="queue-guest-notes"
+                    className="block text-xs font-medium text-[#57534E]"
+                  >
+                    Notes (optional)
+                  </label>
+                  <input
+                    id="queue-guest-notes"
+                    name="queueNotes"
+                    type="text"
+                    value={queueNotes}
+                    onChange={(e) => setQueueNotes(e.target.value)}
+                    placeholder="High chair, wheelchair access, waiting at the coffee shop next door..."
+                    className="mt-1.5 h-11 w-full rounded-lg border border-[#D6D3D1] bg-[#FFFFFF] px-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#B45309]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-[#2F6F4E] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#25593E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B45309]"
+              >
+                {queueJoinEstimate.minutes === 0
+                  ? `Join Live Queue · Ready Now (${queuePartySize} ${queuePartySize === 1 ? 'Guest' : 'Guests'})`
+                  : `Join Live Queue · ~${queueJoinEstimate.minutes}m Est. Wait`}
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: RESERVE A TABLE */}
+      {activeSubTab === 'book' && (
         <>
           {confirmedReservation ? (
             /* INSTANT CONFIRMATION CARD */
@@ -389,7 +845,7 @@ export function GuestBookingView({
               <p className="mt-5 text-xs text-[#78716C]">
                 We hold reserved tables for a 15-minute grace period. Need to make a change? Use code{' '}
                 <strong className="font-mono text-[#1C1917]">{confirmedReservation.code}</strong> in
-                the Manage Booking tab.
+                the Check Pass / Booking tab.
               </p>
 
               <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -741,14 +1197,14 @@ export function GuestBookingView({
         </>
       )}
 
-      {/* MANAGE / LOOKUP BOOKING */}
-      {subTab === 'manage' && (
+      {/* TAB 3: CHECK PASS / BOOKING */}
+      {activeSubTab === 'manage' && (
         <section className="rounded-2xl border border-[#E7E5E4] bg-[#FFFFFF] p-5 shadow-xs sm:p-7">
           <h2 className="text-base font-semibold text-[#1C1917]">
-            Look Up or Cancel a Reservation
+            Check Live Queue Pass or Reservation
           </h2>
           <p className="mt-1 text-xs text-[#57534E]">
-            Enter your confirmation code to check live table status or release your reservation.
+            Enter your queue token (<span className="font-mono">Q-XXX</span>) or booking code (<span className="font-mono">TF-XXXX</span>) to track status or cancel.
           </p>
 
           <form onSubmit={handleLookupSubmit} className="mt-4 flex flex-col gap-2.5 sm:flex-row">
@@ -761,8 +1217,8 @@ export function GuestBookingView({
                 type="text"
                 value={lookupInput}
                 onChange={(e) => setLookupInput(e.target.value.toUpperCase())}
-                placeholder="Enter code (e.g. TF-7392)"
-                aria-label="Confirmation code"
+                placeholder="Enter Q-101 or TF-7392"
+                aria-label="Queue token or booking confirmation code"
                 autoCorrect="off"
                 autoCapitalize="characters"
                 spellCheck={false}
@@ -773,44 +1229,72 @@ export function GuestBookingView({
               type="submit"
               className="h-11 rounded-lg bg-[#1C1917] px-5 text-sm font-medium text-white transition-colors hover:bg-[#292524]"
             >
-              Find Booking
+              Look Up
             </button>
           </form>
 
-          {/* Sample quick-lookup codes for convenient testing */}
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#78716C]">
-            <span>Quick lookup:</span>
-            {reservations
-              .filter((r) => r.status === 'confirmed' || r.status === 'seated')
-              .slice(0, 4)
-              .map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => {
-                    setLookupInput(r.code);
-                    setLookupResult({ searched: true, code: r.code });
-                  }}
-                  className="rounded-md border border-[#E7E5E4] bg-[#FAF8F5] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#57534E] transition-colors hover:border-[#A8A29E] hover:text-[#1C1917]"
-                >
-                  {r.code}
-                </button>
-              ))}
+          {/* Quick-lookup demo chips for BOTH queue tokens and bookings */}
+          <div className="mt-3.5 space-y-2 text-xs text-[#78716C]">
+            {activeQueueTokens.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-[#57534E]">Queue tokens:</span>
+                {activeQueueTokens.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      setLookupInput(w.token);
+                      setLookupResult({ searched: true, code: w.token });
+                    }}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                      w.status === 'notified'
+                        ? 'border-[#C6DFD1] bg-[#EBF5EF] text-[#2F6F4E] hover:border-[#2F6F4E]'
+                        : 'border-[#E7E5E4] bg-[#FAF8F5] text-[#57534E] hover:border-[#A8A29E] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    {w.token}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-[#57534E]">Bookings:</span>
+              {reservations
+                .filter((r) => r.status === 'confirmed' || r.status === 'seated')
+                .slice(0, 4)
+                .map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      setLookupInput(r.code);
+                      setLookupResult({ searched: true, code: r.code });
+                    }}
+                    className="rounded-md border border-[#E7E5E4] bg-[#FAF8F5] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#57534E] transition-colors hover:border-[#A8A29E] hover:text-[#1C1917]"
+                  >
+                    {r.code}
+                  </button>
+                ))}
+            </div>
           </div>
 
           {/* Lookup Result */}
           {lookupResult.searched && (
             <div className="mt-6 border-t border-[#F0ECE4] pt-5">
-              {!foundReservation ? (
-                <div className="rounded-xl border border-dashed border-[#E7E5E4] bg-[#FAF8F5] p-5 text-center">
-                  <p className="text-sm font-medium text-[#1C1917]">
-                    No reservation found for "{lookupResult.code}"
-                  </p>
-                  <p className="mt-1 text-xs text-[#78716C]">
-                    Double-check your confirmation code (format: TF-XXXX) or create a new booking.
-                  </p>
-                </div>
-              ) : (
+              {foundQueuePass ? (
+                <DigitalQueuePass
+                  entry={foundQueuePass}
+                  allWaitlist={waitlist}
+                  tables={tables}
+                  reservations={reservations}
+                  shiftDate={shiftDate}
+                  shiftTime={shiftTime}
+                  onLeaveQueue={onLeaveWaitlist}
+                  onSwitchToLobby={onSwitchToLobby}
+                  onSwitchToHost={onSwitchToHost}
+                />
+              ) : foundReservation ? (
                 <div className="rounded-xl border border-[#E7E5E4] bg-[#FAF8F5] p-5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -887,6 +1371,15 @@ export function GuestBookingView({
                       </button>
                     </div>
                   )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#E7E5E4] bg-[#FAF8F5] p-5 text-center">
+                  <p className="text-sm font-medium text-[#1C1917]">
+                    No pass or reservation found for "{lookupResult.code}"
+                  </p>
+                  <p className="mt-1 text-xs text-[#78716C]">
+                    Check your queue token (e.g. Q-101) or confirmation code (e.g. TF-7392), or tap a quick-lookup chip above.
+                  </p>
                 </div>
               )}
             </div>

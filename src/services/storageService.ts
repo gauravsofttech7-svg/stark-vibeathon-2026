@@ -18,6 +18,28 @@ function isValidState(value: unknown): value is RestaurantState {
   );
 }
 
+function normalizeState(state: RestaurantState): RestaurantState {
+  let nextNum = 101;
+  for (const entry of state.waitlist) {
+    const match = typeof entry.token === 'string' ? /^Q-(\d+)$/i.exec(entry.token.trim()) : null;
+    if (match) {
+      nextNum = Math.max(nextNum, Number(match[1]) + 1);
+    }
+  }
+
+  let needsBackfill = false;
+  const normalizedWaitlist = state.waitlist.map((entry) => {
+    if (typeof entry.token === 'string' && entry.token.trim().length > 0) {
+      return entry;
+    }
+    needsBackfill = true;
+    const token = `Q-${nextNum++}`;
+    return { ...entry, token };
+  });
+
+  return needsBackfill ? { ...state, waitlist: normalizedWaitlist } : state;
+}
+
 export const storageService = {
   loadState(): RestaurantState {
     try {
@@ -29,7 +51,11 @@ export const storageService = {
       }
       const parsed: unknown = JSON.parse(raw);
       if (isValidState(parsed)) {
-        return parsed;
+        const normalized = normalizeState(parsed);
+        if (normalized !== parsed) {
+          this.saveState(normalized);
+        }
+        return normalized;
       }
     } catch {
       // Fallback to fresh seed if localStorage is unavailable or corrupted

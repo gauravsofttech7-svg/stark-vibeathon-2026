@@ -75,3 +75,50 @@ Audit TableFlow end-to-end and fix any scheduling, state, or visual regressions:
 
 **Outcome:** Fixed 11 functional and visual bugs (including Guest Booking tab pill overflow and truncated `"Dr."` table preview), expanded unit tests to 11/11 passing, and verified all end-to-end flows, `localStorage` persistence, and zero console/overflow errors in headless Chrome across desktop and mobile viewports.
 
+---
+
+## Prompt 4 — Outside-Restaurant Live Queue, Digital Queue Pass, Lobby Display & Mobile Host Stand UX
+**Goal:** Directly solve the restaurant entrance crowding / outside waiting problem with a connected 3-view experience (Host Stand, Guest Portal, Lobby Display) while keeping both desktop and mobile layouts crisp, visible, and overflow-free.
+
+```text
+Solve the outside-of-restaurant waiting issue end-to-end and keep both desktop and mobile views clear, visible, and clean:
+1. Extend data model (src/types.ts, src/data/seedData.ts, src/services/storageService.ts):
+   - Add 'notified' status to WaitlistStatus ('waiting' | 'notified' | 'seated' | 'left'), sequential queue tokens (Q-101, Q-102, Q-103), notifiedAt, notifiedTableIds, and currentWaitlistId on held tables.
+   - Add generateQueueToken, maskGuestName, and getLiveWaitTimesByBracket helpers to src/engine/seatingEngine.ts.
+2. Guest Portal Self-Join Live Queue & Digital Queue Pass (src/components/GuestBookingView.tsx, src/components/DigitalQueuePass.tsx):
+   - 3 clean responsive tabs: Join Live Queue | Reserve a Table | Check Pass / Booking.
+   - Live Wait Times Right Now strip (1–2, 3–4, 5–6, 7–8 Guests) computed from live floor capacity.
+   - Zero-login walk-in self-join issuing an instant Live Digital Queue Pass (Q-104) with 3-stage progress (In Queue -> Table Ready 5-min hold -> Seated), live queue position, dynamic ETA, table-ready banner when notified, and 1-click Leave Queue.
+   - Unified lookup for both reservation codes (TF-XXXX) and queue tokens (Q-XXX) with quick-lookup demo chips.
+3. Host Stand "Call / Notify Guest" Flow (src/components/OperationsPanel.tsx, src/components/FloorPlan.tsx, src/components/TableInspector.tsx, src/App.tsx):
+   - Show queue tokens, live ETAs, and "Call / Notify" button holding Best-Fit table(s) for 5 minutes with simulated SMS toast.
+   - Show "Called — 5m hold" badge with 1-click "Seat Now" and "No-Show / Release", keeping Floor Plan, Table Inspector, and Waitlist 100% consistent.
+4. Outside Entrance Lobby Display (src/components/LobbyBoard.tsx, src/components/Header.tsx):
+   - 3-view Header switcher (Host Stand | Guest Portal | Lobby Display) with zero overflow on 375px mobile and 1440px desktop.
+   - High-contrast warm hospitality entrance board featuring Now Calling (tokens, privacy-masked names, party size, ready table/zone), Live Wait Times by party size, Up Next in Queue, and "Join Queue on Your Phone ->" CTA.
+5. Mobile Host Stand UX:
+   - Add a clean < lg top sub-tab switcher (Floor Plan | Reservations | Waitlist) so mobile hosts never scroll past 14 tables to reach Reservations or Waitlist, preserving side-by-side layout on lg+ desktop.
+6. Expand automated unit tests and verify npm test and npm run build pass with zero errors.
+```
+
+**Outcome:** Implemented the complete outside-waiting queue workflow (self-join live queue, Live Digital Queue Pass, Host Stand Call/Notify 5-min hold flow, Lobby Display entrance board, and Mobile Host Stand sub-tab navigation), expanded automated unit tests to 15/15 passing, and verified TypeScript + Vite production build (`npm run build`) with zero errors.
+
+
+
+---
+
+## Prompt 4 — Outside-Restaurant Digital Queue, Lobby Display, RBAC Kiosk Lock & Input Security
+**Goal:** Eliminate crowding outside the restaurant with self-join digital queue passes, an entrance Lobby Display with masked PII, Role-Based Staff PIN Kiosk Lock, and strict validation/anti-spam hardening.
+
+```text
+1. Solve outside-restaurant waiting end-to-end:
+   - Add a zero-login "Join Live Queue" flow in Guest Portal showing live wait times by party size before joining, issuing a Digital Queue Pass (Q-XXX) with live position, dynamic ETA, 3-step progress (In Queue -> Table Ready 5-min hold -> Seated), and 1-click Leave Queue.
+   - Add Host Stand "Call / Notify Guest" (5-min table hold with simulated SMS toast) and 1-click Seat Now.
+   - Add a read-only "Lobby Display" entrance board showing Now Calling tokens, Up Next queue with masked PII (e.g. "Priya M."), and live wait brackets.
+   - Add mobile Host Stand sub-tabs (Floor Plan | Reservations | Waitlist) for crisp mobile usability.
+2. Add Role-Based Access Control (Kiosk Lock with Staff PIN 1234) and centralized input validation & anti-spam security (src/utils/validation.ts):
+   - Reject HTML/XSS characters (< >), validate 7-15 digit phone numbers, cap notes at 160 chars, block duplicate-phone queue/booking spam, and keep defensive localStorage validation.
+3. Expand unit tests (19 total), verify zero-error production build, finalize README.md, and deploy to GitHub Pages.
+```
+
+**Outcome:** Implemented `DigitalQueuePass.tsx`, `LobbyBoard.tsx`, `src/utils/validation.ts`, Staff PIN (`1234`) Kiosk Lock modal, 19/19 passing unit tests, clean production build, and live GitHub Pages deployment.

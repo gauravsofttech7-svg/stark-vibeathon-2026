@@ -288,6 +288,7 @@ export function createSeedState(): RestaurantState {
     waitlist: [
       {
         id: 'wl-1',
+        token: 'Q-101',
         guestName: 'Nadia Kapoor',
         phone: '(555) 398-2041',
         partySize: 7,
@@ -299,6 +300,7 @@ export function createSeedState(): RestaurantState {
       },
       {
         id: 'wl-2',
+        token: 'Q-102',
         guestName: "Liam O'Connor",
         phone: '(555) 811-7734',
         partySize: 2,
@@ -310,6 +312,7 @@ export function createSeedState(): RestaurantState {
       },
       {
         id: 'wl-3',
+        token: 'Q-103',
         guestName: 'Rachel & Noah Park',
         phone: '(555) 267-6095',
         partySize: 4,
