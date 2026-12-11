@@ -1026,8 +1026,8 @@ export default function App() {
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Floor Plan</span>
+                <LayoutGrid className="hidden h-3.5 w-3.5 shrink-0 sm:block" aria-hidden="true" />
+                <span>Floor Plan</span>
               </button>
 
               <button
@@ -1041,8 +1041,8 @@ export default function App() {
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Reservations</span>
+                <CalendarClock className="hidden h-3.5 w-3.5 shrink-0 sm:block" aria-hidden="true" />
+                <span>Reservations</span>
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
                     kpis.overdueCount > 0
@@ -1065,8 +1065,8 @@ export default function App() {
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Waitlist</span>
+                <Clock className="hidden h-3.5 w-3.5 shrink-0 sm:block" aria-hidden="true" />
+                <span>Waitlist</span>
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
                     notifiedCount > 0
